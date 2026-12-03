@@ -46,3 +46,44 @@ fn cli_prefers_exif_then_uses_ffprobe_and_json_reports_provenance() {
     assert_eq!(events[0]["date_source"], "embedded");
     assert_eq!(events[1]["date_source"], "ffprobe");
 }
+
+#[test]
+fn cli_move_symlink_preview_and_execution() {
+    let temp = TempDir::new().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    let source = input.join("nested/file.txt");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(&source, b"example").unwrap();
+    let run = |dry_run: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_linordmed"));
+        command.args([
+            "--output",
+            output.to_str().unwrap(),
+            "--mode",
+            "move-symlink",
+            "--json",
+        ]);
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let result = command.arg(&input).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    assert_eq!(run(true)["action"], "would-link");
+    assert!(!output.exists());
+    let event = run(false);
+    assert_eq!(event["action"], "linked");
+    let target = fs::read_link(&source).unwrap();
+    assert!(target.is_absolute());
+    assert_eq!(
+        target.to_str().unwrap(),
+        event["destination"].as_str().unwrap()
+    );
+    assert_eq!(fs::read(&source).unwrap(), b"example");
+}
