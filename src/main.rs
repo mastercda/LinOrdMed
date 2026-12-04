@@ -1,6 +1,7 @@
 use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use clap::{Parser, ValueEnum};
 use fs2::FileExt;
+use linordmed::is_media;
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -221,95 +222,6 @@ fn same_bytes(a: &Path, b: &Path) -> Result<bool> {
     }
 }
 
-fn media(path: &Path) -> bool {
-    if let Ok(Some(kind)) = infer::get_from_path(path) {
-        if ["image/", "video/", "audio/"]
-            .iter()
-            .any(|prefix| kind.mime_type().starts_with(prefix))
-        {
-            return true;
-        }
-    }
-    let ext = path
-        .extension()
-        .and_then(OsStr::to_str)
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(
-        ext.as_str(),
-        "jpg"
-            | "jpeg"
-            | "jpe"
-            | "png"
-            | "gif"
-            | "webp"
-            | "bmp"
-            | "tif"
-            | "tiff"
-            | "heic"
-            | "heif"
-            | "avif"
-            | "jxl"
-            | "svg"
-            | "ico"
-            | "psd"
-            | "xcf"
-            | "dng"
-            | "cr2"
-            | "cr3"
-            | "nef"
-            | "nrw"
-            | "arw"
-            | "sr2"
-            | "raf"
-            | "orf"
-            | "rw2"
-            | "pef"
-            | "raw"
-            | "3fr"
-            | "iiq"
-            | "rwl"
-            | "srw"
-            | "erf"
-            | "kdc"
-            | "mp4"
-            | "m4v"
-            | "mov"
-            | "mkv"
-            | "avi"
-            | "webm"
-            | "mpeg"
-            | "mpg"
-            | "mts"
-            | "m2ts"
-            | "ts"
-            | "3gp"
-            | "3g2"
-            | "wmv"
-            | "flv"
-            | "vob"
-            | "ogv"
-            | "mp3"
-            | "m4a"
-            | "aac"
-            | "flac"
-            | "wav"
-            | "wave"
-            | "ogg"
-            | "opus"
-            | "wma"
-            | "aiff"
-            | "aif"
-            | "alac"
-            | "ape"
-            | "dsf"
-            | "dff"
-            | "amr"
-            | "mid"
-            | "midi"
-    )
-}
-
 fn parse_date(s: &str) -> Option<NaiveDate> {
     let b = s.as_bytes();
     if b.len() < 10 || !matches!(b[4], b':' | b'-') || b[7] != b[4] {
@@ -421,7 +333,7 @@ fn metadata_date(
 
 fn prepare(input: Input, exiftool: bool, ffprobe: bool) -> Result<Prepared> {
     let before = Fingerprint::read(&input.path)?;
-    let is_media = media(&input.path);
+    let is_media = is_media(&input.path);
     let (mut date, mut source, warning) = if is_media {
         metadata_date(&input.path, exiftool, ffprobe)
     } else {

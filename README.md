@@ -2,9 +2,24 @@
 
 A Linux command-line media organizer. It uses multiple CPU threads to inspect and hash files, sorts recognized media by date, and keeps byte-identical copies in a `dup` directory. It does not transcode or modify file contents.
 
+## Folder scanner
+
+`linordmed-scan` is a separate, read-only scanner for finding media-only folders and potentially duplicate folders:
+
+```sh
+./bin/linordmed-scan-linux-x86_64 --output /tmp/folder-report.md /mnt/photos /mnt/backups
+./bin/linordmed-scan-linux-x86_64 --threads 4 --output /tmp/another-report.md /mnt/photos
+```
+
+The report lists **all** scanned folders in descending recursive byte size, including full path, `is_media`, file and media-file counts, potential duplicate group and number of samples compared. `is_media=yes` means at least one regular file exists and every regular file in that folder and its descendants is recognized as image, video or audio. A `DCIM` name is not required. Mixed or empty folders are `no`; an incomplete scan is `unknown`. Parent and child sizes overlap, so do not sum the rows. Paths in the Markdown report use display strings and may be lossy for non-UTF-8 names.
+
+Folders are potential duplicates only when recursive file count, total size, relative filenames, individual file sizes and directory structure (including empty directories) match. For each candidate, the first, middle and last files by relative path, or all files when fewer than three, are fully hashed and compared byte-for-byte. **Unsampled files can differ:** these are leads for further verification, not proof, and differently named files are not matched. Empty folders are excluded. The scanner never moves or deletes input files. Its report must be a new file outside the scan roots; overlapping roots are rejected. Symlinks and special files are not followed: they and read errors make affected folders and their ancestors incomplete, are listed in the report, and cause a nonzero exit status. Incomplete folder sizes and counts are only the observed subset.
+
+Sample hashing uses a bounded CPU worker pool; the scanner keeps the recursive inventory in memory and may consume substantial memory for deep or large trees. Do not modify the input while scanning.
+
 ## Getting started
 
-The repository includes `bin/linordmed-linux-x86_64`, built for the generic x86-64 CPU baseline. It requires a compatible Linux x86-64 system with glibc 2.39 or newer. To build for your own system instead, install Rust and a C compiler and run:
+The repository includes `bin/linordmed-linux-x86_64` and `bin/linordmed-scan-linux-x86_64`, built for the generic x86-64 CPU baseline. They require a compatible Linux x86-64 system with glibc 2.39 or newer. To build for your own system instead, install Rust and a C compiler and run:
 
 ```sh
 cargo build --release --locked
