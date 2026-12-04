@@ -34,14 +34,16 @@ fn finds_recursive_media_folders_and_sampled_candidates_sorted_by_size() {
     let b = root.join("backup");
     let c = root.join("different");
     for folder in [&a, &b, &c] {
-        for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"] {
+        for name in [
+            "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg", "g.jpg", "h.jpg",
+        ] {
             write(&folder.join("nested").join(name), b"same");
         }
     }
     // Same size, unsampled file differs: the report must call this only a potential match.
-    write(&b.join("nested/b.jpg"), b"diff");
+    write(&b.join("nested/c.jpg"), b"diff");
     // A selected sample differs, so this one must not match.
-    write(&c.join("nested/c.jpg"), b"diff");
+    write(&c.join("nested/d.jpg"), b"diff");
     write(&root.join("misc/file.txt"), b"text");
     let output = temp.path().join("report.md");
     let result = scan(&root, &output);
@@ -56,15 +58,16 @@ fn finds_recursive_media_folders_and_sampled_candidates_sorted_by_size() {
     let b_row = row(&report, &b);
     let c_row = row(&report, &c);
     assert_eq!(a_row[1], "yes");
-    assert_eq!(a_row[2], "20");
-    assert_eq!(a_row[3], "5");
-    assert_eq!(a_row[4], "5");
+    assert_eq!(a_row[2], "32");
+    assert_eq!(a_row[3], "8");
+    assert_eq!(a_row[4], "8");
     assert_eq!(a_row[5], b_row[5]);
     assert_ne!(a_row[5], "-");
-    assert_eq!(a_row[6], "3 |");
+    assert_eq!(a_row[6], "5");
+    assert_eq!(a_row[7], "Y |");
     assert_eq!(c_row[5], "-");
     assert_eq!(row(&report, &root)[1], "no");
-    assert_eq!(row(&report, &root)[2], "64");
+    assert_eq!(row(&report, &root)[2], "100");
     assert_eq!(row(&report, &a.join("nested"))[1], "yes");
     let sizes: Vec<u64> = report
         .lines()
@@ -141,7 +144,7 @@ fn matches_between_distinct_roots_and_rejects_overlaps() {
     let report = fs::read_to_string(output).unwrap();
     assert_eq!(row(&report, &one)[5], row(&report, &two)[5]);
     assert_ne!(row(&report, &one)[5], "-");
-    assert_eq!(row(&report, &one)[6], "1 |");
+    assert_eq!(row(&report, &one)[6], "1");
     let result = Command::new(env!("CARGO_BIN_EXE_linordmed-scan"))
         .arg("--output")
         .arg(temp.path().join("other.md"))

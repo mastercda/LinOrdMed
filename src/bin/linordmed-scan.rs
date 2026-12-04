@@ -224,10 +224,12 @@ fn structure(folder: &Folder) -> Structure {
     }
 }
 
+const SAMPLES: usize = 5;
+
 fn samples(folder: &Folder) -> Vec<&Entry> {
     let n = folder.files.len();
-    let mut positions = vec![0, n / 2, n - 1];
-    positions.sort_unstable();
+    let last = n - 1;
+    let mut positions: Vec<usize> = (0..SAMPLES).map(|i| i * last / (SAMPLES - 1)).collect();
     positions.dedup();
     positions.into_iter().map(|i| &folder.files[i]).collect()
 }
@@ -401,17 +403,11 @@ fn find_duplicates(folders: &mut [Folder], threads: usize, issues: &mut Vec<Stri
 }
 
 fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('|', "\\|")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('`', "\\`")
+    linordmed::escape_cell(s)
 }
 
 fn report(folders: &[Folder], issues: &[String]) -> String {
-    let mut out = String::from("# Folder scan report\n\n`is_media` means the folder contains at least one regular file and every recursively contained regular file is recognized media. Unknown indicates an incomplete scan. Sizes and file counts are recursive; parent and child rows overlap. Symlinks and special files are not followed.\n\nDuplicate groups are **potential matches**, not proof: the relative directory structure, filenames and sizes match, and 1–3 corresponding files (first, middle, last by relative path) were compared byte-for-byte. Unsampled files may differ. Empty folders are not duplicate candidates. Do not delete files based on this report alone.\n\n| Folder | is_media | Size (bytes) | Files | Media files | Potential duplicate group | Samples compared |\n| --- | --- | ---: | ---: | ---: | --- | ---: |\n");
+    let mut out = String::from("# Folder scan report\n\n`is_media` means the folder contains at least one regular file and every recursively contained regular file is recognized media. Unknown indicates an incomplete scan. Sizes and file counts are recursive; parent and child rows overlap. Symlinks and special files are not followed.\n\nDuplicate groups are **potential matches**, not proof: the relative directory structure, filenames and sizes match, and up to 5 evenly spaced corresponding files (by relative path) were compared byte-for-byte. Unsampled files may differ. Empty folders are not duplicate candidates. Do not delete files based on this report alone.\n\n`to_move` defaults to Y for complete folders that contain files and are media-only, otherwise N. Edit it to Y/N, then pass this report to `linordmed --from-report`; child rows of a Y folder are ignored.\n\n| Folder | is_media | Size (bytes) | Files | Media files | Potential duplicate group | Samples compared | to_move |\n| --- | --- | ---: | ---: | ---: | --- | ---: | --- |\n");
     for f in folders {
         let media = if !f.complete {
             "unknown"
@@ -421,7 +417,7 @@ fn report(folders: &[Folder], issues: &[String]) -> String {
             "no"
         };
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
             escape(&f.path.to_string_lossy()),
             media,
             f.size,
@@ -432,7 +428,8 @@ fn report(folders: &[Folder], issues: &[String]) -> String {
                 f.samples.to_string()
             } else {
                 "-".into()
-            }
+            },
+            if media == "yes" { "Y" } else { "N" }
         ));
     }
     if !issues.is_empty() {
@@ -518,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn sample_count_is_between_one_and_three() {
+    fn sample_count_is_between_one_and_five() {
         let mut folder = Folder::new(PathBuf::from("root"));
         let fingerprint = Fingerprint {
             dev: 1,
@@ -535,7 +532,7 @@ mod tests {
                 fingerprint: fingerprint.clone(),
                 media: true,
             });
-            assert_eq!(samples(&folder).len(), count.min(3));
+            assert_eq!(samples(&folder).len(), count.min(5));
         }
     }
 }

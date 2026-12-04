@@ -188,3 +188,36 @@ fn camera_model_inheritance_moves_dated_media_into_camera_folders() {
     }
     assert!(!input.join("DCIM/01.jpg").exists());
 }
+
+#[test]
+fn scan_report_drives_move_of_confirmed_folders_only() {
+    let temp = TempDir::new().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    let report = temp.path().join("report.md");
+    fs::create_dir_all(input.join("DCIM")).unwrap();
+    fs::create_dir_all(input.join("mixed")).unwrap();
+    fs::write(input.join("DCIM/a.jpg"), b"photo").unwrap();
+    fs::write(input.join("mixed/b.jpg"), b"other").unwrap();
+    fs::write(input.join("mixed/notes.txt"), b"text").unwrap();
+    let scan = Command::new(env!("CARGO_BIN_EXE_linordmed-scan"))
+        .args(["--output", report.to_str().unwrap()])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(scan.status.success());
+    let result = Command::new(env!("CARGO_BIN_EXE_linordmed"))
+        .args(["--mode", "move", "--output", output.to_str().unwrap()])
+        .arg("--from-report")
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(!input.join("DCIM/a.jpg").exists());
+    assert!(input.join("mixed/b.jpg").exists());
+    assert!(input.join("mixed/notes.txt").exists());
+}

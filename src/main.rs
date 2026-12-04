@@ -63,8 +63,10 @@ struct Args {
     /// Emit one JSON object per decision or error.
     #[arg(long)]
     json: bool,
+    /// Scanner report (.md); organize only folders whose to_move cell is Y.
+    #[arg(long, conflicts_with = "sources", required_unless_present = "sources")]
+    from_report: Option<PathBuf>,
     /// One or more source directories.
-    #[arg(required = true)]
     sources: Vec<PathBuf>,
 }
 
@@ -697,8 +699,16 @@ fn run(args: Args) -> Result<bool> {
         eprintln!("warning: move preserves file bytes, modification time and permissions, but not ownership, ACLs or extended attributes");
     }
     let output = absolute_output(&args.output)?;
+    let mut sources = args.sources.clone();
+    if let Some(report) = &args.from_report {
+        let text = fs::read_to_string(report)?;
+        sources = linordmed::report_folders_to_move(&text)?;
+        if sources.is_empty() {
+            return Err("report has no folders with to_move=Y".into());
+        }
+    }
     let mut roots = Vec::new();
-    for path in &args.sources {
+    for path in &sources {
         let root = fs::canonicalize(path)?;
         if !root.is_dir() {
             return Err(format!("source is not a directory: {}", root.display()).into());
@@ -1183,6 +1193,7 @@ mod tests {
             dry_run,
             threads: 2,
             json: false,
+            from_report: None,
             sources: vec![source.to_path_buf()],
         }
     }
