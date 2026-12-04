@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
@@ -123,6 +123,7 @@ struct Prepared {
     hash: Vec<u8>,
     date: Option<NaiveDate>,
     date_source: &'static str,
+    camera: Option<String>,
     warning: Option<String>,
 }
 
@@ -239,8 +240,14 @@ fn metadata_date(
     path: &Path,
     exiftool: bool,
     ffprobe: bool,
-) -> (Option<NaiveDate>, &'static str, Option<String>) {
+) -> (
+    Option<NaiveDate>,
+    &'static str,
+    Option<String>,
+    Option<String>,
+) {
     let mut warning = None;
+    let mut camera = None;
     if exiftool {
         match Command::new("exiftool")
             .args([
@@ -250,6 +257,8 @@ fn metadata_date(
                 "-CreationDate",
                 "-MediaCreateDate",
                 "-TrackCreateDate",
+                "-Model",
+                "-CameraModelName",
             ])
             .arg(path)
             .output()
@@ -257,6 +266,9 @@ fn metadata_date(
             Ok(output) if output.status.success() => {
                 match serde_json::from_slice::<serde_json::Value>(&output.stdout) {
                     Ok(value) => {
+                        camera = ["Model", "CameraModelName"].iter().find_map(|key| {
+                            value.get(0)?.get(*key)?.as_str().and_then(camera_model)
+                        });
                         for key in [
                             "DateTimeOriginal",
                             "CreationDate",
@@ -270,7 +282,7 @@ fn metadata_date(
                                 .and_then(|v| v.as_str())
                                 .and_then(parse_date)
                             {
-                                return (Some(date), "embedded", None);
+                                return (Some(date), "embedded", None, camera);
                             }
                         }
                     }
@@ -318,7 +330,7 @@ fn metadata_date(
                                 })
                             });
                     if let Some(date) = format_date.or(stream_date) {
-                        return (Some(date), "ffprobe", warning);
+                        return (Some(date), "ffprobe", warning, camera);
                     }
                 } else {
                     warning = Some("invalid FFprobe output".into());
@@ -328,16 +340,52 @@ fn metadata_date(
             Err(e) => warning = Some(format!("could not run FFprobe: {e}")),
         }
     }
-    (None, "unknown", warning)
+    (None, "unknown", warning, camera)
+}
+
+fn camera_model(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || ["unknown", "n/a", "none"]
+            .iter()
+            .any(|s| value.eq_ignore_ascii_case(s))
+    {
+        return None;
+    }
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    if encoded.eq_ignore_ascii_case("na") {
+        encoded = value.bytes().map(|b| format!("%{b:02X}")).collect();
+    }
+    if encoded.len() > 180 {
+        let hash = hex::encode(Sha256::digest(value.as_bytes()));
+        // Avoid splitting an encoded byte.
+        let mut end = 140;
+        while encoded.as_bytes()[end - 1] == b'%'
+            || (end >= 2 && encoded.as_bytes()[end - 2] == b'%')
+        {
+            end -= 1;
+        }
+        encoded.truncate(end);
+        encoded.push('-');
+        encoded.push_str(&hash);
+    }
+    Some(format!("cam-{encoded}"))
 }
 
 fn prepare(input: Input, exiftool: bool, ffprobe: bool) -> Result<Prepared> {
     let before = Fingerprint::read(&input.path)?;
     let is_media = is_media(&input.path);
-    let (mut date, mut source, warning) = if is_media {
+    let (mut date, mut source, warning, camera) = if is_media {
         metadata_date(&input.path, exiftool, ffprobe)
     } else {
-        (None, "unknown", None)
+        (None, "unknown", None, None)
     };
     if is_media && date.is_none() {
         date = Utc
@@ -359,6 +407,7 @@ fn prepare(input: Input, exiftool: bool, ffprobe: bool) -> Result<Prepared> {
         hash,
         date,
         date_source: source,
+        camera,
         warning,
     })
 }
@@ -816,6 +865,7 @@ fn run(args: Args) -> Result<bool> {
         }
     }
     let mut virtual_canonicals: Vec<(u64, Vec<u8>, PathBuf, PathBuf)> = Vec::new();
+    let mut last_camera: HashMap<PathBuf, (NaiveDate, String)> = HashMap::new();
     'batches: for chunk in inputs.chunks(args.threads * 4) {
         let prepared: Vec<_> = pool.install(|| {
             chunk
@@ -850,6 +900,23 @@ fn run(args: Args) -> Result<bool> {
             if let Some(warning) = &p.warning {
                 eprintln!("warning: {}: {warning}", path.display());
             }
+            let camera = if let Some(date) = p.date {
+                let parent = path.parent().ok_or("source has no parent")?.to_path_buf();
+                if let Some(ref camera) = p.camera {
+                    last_camera.insert(parent, (date, camera.clone()));
+                    camera.clone()
+                } else {
+                    match last_camera.get(&parent) {
+                        Some((previous_date, camera)) if *previous_date == date => camera.clone(),
+                        _ => {
+                            last_camera.remove(&parent);
+                            "cam-na".to_owned()
+                        }
+                    }
+                }
+            } else {
+                "cam-na".to_owned()
+            };
             let operation = (|| -> Result<()> {
                 let mut previous = db.prepare("SELECT id,destination,mode FROM operations WHERE source=?1 AND size=?2 AND hash=?3 AND state='done' ORDER BY id DESC")?;
                 let rows = previous.query_map(
@@ -968,6 +1035,7 @@ fn run(args: Args) -> Result<bool> {
                         date.month(),
                         date.day()
                     ))
+                    .join(&camera)
                     .join(name)
                 } else {
                     PathBuf::from("unknown")
@@ -1059,6 +1127,44 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
     use tempfile::TempDir;
 
+    #[test]
+    fn camera_folder_names_are_safe_and_distinguish_unknown() {
+        assert_eq!(
+            camera_model("  Canon EOS / R  ").unwrap(),
+            "cam-Canon%20EOS%20%2F%20R"
+        );
+        assert_eq!(camera_model("../x").unwrap(), "cam-%2E%2E%2Fx");
+        assert_eq!(camera_model("na").unwrap(), "cam-%6E%61");
+        assert!(camera_model(" N/A ").is_none());
+        assert!(camera_model(" ").is_none());
+        let long = camera_model(&"é".repeat(200)).unwrap();
+        assert!(long.len() <= 255);
+        assert!(!long.contains('/'));
+    }
+
+    #[test]
+    fn existing_day_level_canonical_is_not_migrated() {
+        let t = TempDir::new().unwrap();
+        let source = t.path().join("input");
+        let output = t.path().join("output");
+        write_file(&source.join("one.jpg"), b"same");
+        assert!(run(args(&source, &output, Mode::Copy, false)).unwrap());
+        let day = output.join("2020/01/02");
+        fs::rename(day.join("cam-na/one.jpg"), day.join("one.jpg")).unwrap();
+        let db = Connection::open(output.join(".linordmed/index.sqlite")).unwrap();
+        db.execute(
+            "UPDATE operations SET destination=?1",
+            [path_blob(Path::new("2020/01/02/one.jpg"))],
+        )
+        .unwrap();
+        drop(db);
+        write_file(&source.join("two.jpg"), b"same");
+        assert!(run(args(&source, &output, Mode::Copy, false)).unwrap());
+        assert_eq!(fs::read(day.join("one.jpg")).unwrap(), b"same");
+        assert_eq!(fs::read(day.join("dup/two.jpg")).unwrap(), b"same");
+        assert!(!day.join("cam-na/one.jpg").exists());
+    }
+
     fn write_file(path: &Path, data: &[u8]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, data).unwrap();
@@ -1103,7 +1209,7 @@ mod tests {
         assert!(run(args(&source, &output, Mode::Copy, true)).unwrap());
         assert!(!output.exists());
         assert!(run(args(&source, &output, Mode::Copy, false)).unwrap());
-        let day = output.join("2020/01/02");
+        let day = output.join("2020/01/02/cam-na");
         assert_eq!(fs::read(day.join("photo.jpg")).unwrap(), b"same");
         assert_eq!(fs::read(day.join("dup/photo.jpg")).unwrap(), b"same");
         assert_eq!(fs::read(day.join("photo~1.jpg")).unwrap(), b"else");
@@ -1141,11 +1247,11 @@ mod tests {
         assert!(!source.join("one.jpg").exists());
         assert!(!source.join("two.jpg").exists());
         assert_eq!(
-            fs::read(output.join("2020/01/02/one.jpg")).unwrap(),
+            fs::read(output.join("2020/01/02/cam-na/one.jpg")).unwrap(),
             b"same"
         );
         assert_eq!(
-            fs::read(output.join("2020/01/02/dup/two.jpg")).unwrap(),
+            fs::read(output.join("2020/01/02/cam-na/dup/two.jpg")).unwrap(),
             b"same"
         );
     }
@@ -1162,8 +1268,8 @@ mod tests {
         let hash = hash_file(&source).unwrap();
         let fingerprint = Fingerprint::read(&source).unwrap();
         db.execute("INSERT INTO operations(source,destination,size,hash,state,mode,canonical,date_source,fingerprint) VALUES(?1,?2,6,?3,'planned','move',1,'mtime-utc',?4)",
-                    params![path_blob(&source), path_blob(Path::new("2020/01/02/source.jpg")), &hash, serde_json::to_vec(&fingerprint).unwrap()]).unwrap();
-        let dest = output.join("2020/01/02/source.jpg");
+                    params![path_blob(&source), path_blob(Path::new("2020/01/02/cam-na/source.jpg")), &hash, serde_json::to_vec(&fingerprint).unwrap()]).unwrap();
+        let dest = output.join("2020/01/02/cam-na/source.jpg");
         write_file(&dest, b"wrong!");
         assert!(publish(
             &db,
@@ -1171,7 +1277,7 @@ mod tests {
             Publication {
                 id: 1,
                 source: &source,
-                relative: Path::new("2020/01/02/source.jpg"),
+                relative: Path::new("2020/01/02/cam-na/source.jpg"),
                 expected_hash: &hash,
                 expected_fingerprint: &fingerprint,
                 mode: Mode::Move,
@@ -1187,7 +1293,7 @@ mod tests {
             Publication {
                 id: 1,
                 source: &source,
-                relative: Path::new("2020/01/02/source.jpg"),
+                relative: Path::new("2020/01/02/cam-na/source.jpg"),
                 expected_hash: &hash,
                 expected_fingerprint: &fingerprint,
                 mode: Mode::Move,
@@ -1205,7 +1311,7 @@ mod tests {
             Publication {
                 id: 1,
                 source: &source,
-                relative: Path::new("2020/01/02/source.jpg"),
+                relative: Path::new("2020/01/02/cam-na/source.jpg"),
                 expected_hash: &hash,
                 expected_fingerprint: &fingerprint,
                 mode: Mode::Move,
@@ -1221,7 +1327,7 @@ mod tests {
             Publication {
                 id: 1,
                 source: &source,
-                relative: Path::new("2020/01/02/source.jpg"),
+                relative: Path::new("2020/01/02/cam-na/source.jpg"),
                 expected_hash: &hash,
                 expected_fingerprint: &fingerprint,
                 mode: Mode::Move,
@@ -1259,11 +1365,11 @@ mod tests {
         assert!(!source.join("one.jpg").exists());
         assert!(!source.join("two.jpg").exists());
         assert_eq!(
-            fs::read(output.join("2020/01/02/one.jpg")).unwrap(),
+            fs::read(output.join("2020/01/02/cam-na/one.jpg")).unwrap(),
             b"same"
         );
         assert_eq!(
-            fs::read(output.join("2020/01/02/dup/two.jpg")).unwrap(),
+            fs::read(output.join("2020/01/02/cam-na/dup/two.jpg")).unwrap(),
             b"same"
         );
     }
@@ -1287,12 +1393,12 @@ mod tests {
         for (original, target, bytes) in [
             (
                 "one.jpg",
-                output.join("2020/01/02/one.jpg"),
+                output.join("2020/01/02/cam-na/one.jpg"),
                 b"same".as_slice(),
             ),
             (
                 "two.jpg",
-                output.join("2020/01/02/dup/two.jpg"),
+                output.join("2020/01/02/cam-na/dup/two.jpg"),
                 b"same".as_slice(),
             ),
             (
@@ -1310,7 +1416,7 @@ mod tests {
             assert_eq!(fs::read(&link).unwrap(), bytes);
         }
         assert!(run(args(&source, &output, Mode::MoveSymlink, false)).unwrap());
-        assert!(!output.join("2020/01/02/dup/two~1.jpg").exists());
+        assert!(!output.join("2020/01/02/cam-na/dup/two~1.jpg").exists());
     }
 
     #[test]
@@ -1328,9 +1434,9 @@ mod tests {
         assert!(run(args(&source, &output, Mode::MoveSymlink, false)).unwrap());
         assert_eq!(
             fs::read_link(source.join("one.jpg")).unwrap(),
-            output.join("2020/01/02/one.jpg")
+            output.join("2020/01/02/cam-na/one.jpg")
         );
-        assert!(!output.join("2020/01/02/dup").exists());
+        assert!(!output.join("2020/01/02/cam-na/dup").exists());
     }
 
     #[test]
@@ -1344,7 +1450,7 @@ mod tests {
         let hash = hash_file(&source).unwrap();
         let db = Connection::open_in_memory().unwrap();
         setup_db(&db).unwrap();
-        let relative = Path::new("2020/01/02/source.jpg");
+        let relative = Path::new("2020/01/02/cam-na/source.jpg");
         let dest = output.join(relative);
         db.execute("INSERT INTO operations(source,destination,size,hash,state,mode,canonical,date_source,fingerprint) VALUES(?1,?2,7,?3,'planned','move-symlink',1,'mtime-utc',?4)",
             params![path_blob(&source), path_blob(relative), &hash, serde_json::to_vec(&fingerprint).unwrap()]).unwrap();
@@ -1410,7 +1516,7 @@ mod tests {
         assert!(run(args(&source, &output, Mode::Copy, false)).unwrap());
         assert_eq!(
             fs::read_link(source.join("one.jpg")).unwrap(),
-            output.join("2020/01/02/one.jpg")
+            output.join("2020/01/02/cam-na/one.jpg")
         );
         let db = Connection::open(output.join(".linordmed/index.sqlite")).unwrap();
         let state: String = db

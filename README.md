@@ -43,12 +43,16 @@ Copy is the default; `--mode move` removes source files only after copying and v
 
 ## Organization
 
-- Recognized image, camera RAW, video and audio formats are placed in `YYYY/MM/DD/`. Recognition uses file signatures and a list of common extensions; it is not exhaustive.
-- The first managed copy of each unique byte sequence is canonical. Additional byte-identical files, including those from other dates and source roots, are stored in the canonical file's `dup/` folder. Names are suffixed when necessary; existing files are never intentionally overwritten.
+- Recognized image, camera RAW, video and audio formats are placed in `YYYY/MM/DD/cam-<model>/`, or `cam-na/` when no camera model can be determined. Recognition uses file signatures and a list of common extensions; it is not exhaustive. Newly organized day folders contain camera directories rather than media files.
+- The first managed copy of each unique byte sequence is canonical. Additional byte-identical files, including those from other dates, cameras and source roots, are stored in the canonical file's camera folder under `dup/`. Names are suffixed when necessary; existing files are never intentionally overwritten.
 - Unrecognized files, including sidecars such as subtitles and playlists, and recognized media with no valid date retain their entire relative folder hierarchy under `unknown/<source-id>/`. Unknown duplicates are placed beneath the canonical file's `dup/<source-id>/<original-relative-path>`, retaining their original hierarchy there. Identical unknown and recognized files may share a duplicate group.
 - Source IDs are derived from the canonical source root path. Reusing the same source root gives it the same ID. Symlinks and special files are not followed or copied.
 
 The date priority is ExifTool `DateTimeOriginal`, `CreationDate`, `CreateDate`, `MediaCreateDate`, then `TrackCreateDate`; if none is valid, FFprobe's format or stream `creation_time` is tried. Finally, recognized media uses the filesystem modification date in UTC. Dates outside 1970–2100 or invalid dates are ignored. Embedded calendar dates are used as supplied, without applying a timezone conversion; video metadata conventions vary between cameras and containers. Review the dry run if dates are important. A missing or failed metadata tool may lead to a less accurate fallback date.
+
+ExifTool's `Model` or `CameraModelName` supplies the camera model. Unsafe bytes, including spaces and slashes, are percent-encoded in the folder name; very long names are shortened with a hash. When a dated media file has no model, the latest identified model from a preceding dated media file in the **same source directory and same selected day**, in lexicographic source-path order, is used. A different selected day resets this inference; it is a heuristic, not evidence that the files came from the same camera. It is scoped to the current run, so a later run after moving earlier photos may fall back to `cam-na`. Unknown files retain their original hierarchy rather than using camera folders.
+
+Existing managed files remain where they are, including day-level files from older versions; reruns do not migrate them. Duplicates of those files continue to use their existing `dup/` location. Consequently an existing day folder can still contain files until manually reorganized; do not modify managed files without accounting for the index.
 
 ## Safety and recovery
 
